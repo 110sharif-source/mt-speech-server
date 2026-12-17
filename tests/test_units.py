@@ -224,6 +224,122 @@ def test_german_goes_to_the_live_model_and_persian_does_not(monkeypatch):
     assert record(language="xx")[1]["code"] == "unknown_language"
 
 
+def test_a_pass_is_signed_and_runs_out(monkeypatch):
+    control = FakeRunPod()
+    monkeypatch.setenv("ADMIN_KEY_SHA256", keys.fingerprint("geheim"))
+    good = control.pass_for("person-1", 60)
+    assert keys.check(good) == {"name": "person-1", "admin": False}
+    assert keys.check(control.pass_for("person-1", -1)) is None
+    assert keys.check(good[:-1] + ("0" if good[-1] != "0" else "1")) is None
+    assert keys.check("mtp_x") is None and keys.check("mtp_x.y") is None
+    control.env["ADMIN_KEY"] = "anders"
+    assert keys.check(control.pass_for("person-1", 60)) is None
+
+
+class Line:
+    """A connection whose messages the test puts in; sent holds what came back."""
+    def __init__(self, key):
+        self.key, self.incoming, self.sent = key, asyncio.Queue(), []
+
+    async def accept(self):
+        pass
+
+    async def close(self, code):
+        pass
+
+    async def receive_text(self):
+        return json.dumps({"type": "auth", "key": self.key})
+
+    async def receive(self):
+        return await self.incoming.get()
+
+    async def send_json(self, event):
+        self.sent.append(event)
+
+    def put(self, **order):
+        self.incoming.put_nowait({"type": "websocket.receive", "text": json.dumps(order)})
+
+    def speak(self):
+        sound = np.concatenate([np.full(16000, 16000), np.zeros(16000)]).astype("<i2").tobytes()
+        for at in range(0, len(sound), 2560):
+            self.incoming.put_nowait({"type": "websocket.receive", "bytes": sound[at:at + 2560]})
+
+    def hang_up(self):
+        self.incoming.put_nowait({"type": "websocket.disconnect"})
+
+    def kinds(self):
+        return [event["type"] for event in self.sent]
+
+    async def until(self, kind, count=1):
+        for _ in range(400):
+            if self.kinds().count(kind) >= count:
+                return [event for event in self.sent if event["type"] == kind][count - 1]
+            await asyncio.sleep(0.005)
+        raise AssertionError((kind, self.sent))
+
+
+def test_the_phone_records_for_the_box_the_computer_names(monkeypatch):
+    class Service:
+        ready, training = True, False
+
+        class accurate:
+            @staticmethod
+            def transcribe(audio, live_text, language):
+                return f"Text {language}", [], "base"
+
+        def touch(self):
+            pass
+
+    monkeypatch.setenv("ADMIN_KEY_SHA256", keys.fingerprint("geheim"))
+    monkeypatch.setattr(stream, "Vad", Loud)
+    control = FakeRunPod()
+
+    async def scene():
+        def connect(name):
+            line = Line(control.pass_for(name, 60))
+            return line, asyncio.create_task(stream.Stream(line, Service()).run())
+
+        computer, at_computer = connect("person-1")
+        phone, at_phone = connect("person-1")
+        stranger, at_stranger = connect("person-2")
+        assert (await phone.until("ready"))["target"] is None
+        phone.put(type="start", target=True)
+        assert (await phone.until("error"))["code"] == "no_target"
+        computer.put(type="target", id="t1", language="fa", label="Anamnese")
+        assert (await phone.until("target"))["target"] == {"id": "t1", "language": "fa", "label": "Anamnese"}
+        # The phone goes dark with its last word: the computer still gets the text.
+        phone.put(type="start", target=True)
+        phone.speak()
+        phone.hang_up()
+        final = await computer.until("final")
+        assert (final["text"], final["target"]) == ("Text fa", "t1")
+        await computer.until("recording", 2)
+        assert [e["on"] for e in computer.sent if e["type"] == "recording"] == [True, False]
+        await at_phone
+        # A computer whose line broke names its target again and gets what it may have missed.
+        computer.hang_up()
+        await at_computer
+        computer, at_computer = connect("person-1")
+        computer.put(type="target", id="t1", language="fa", label="Anamnese")
+        assert (await computer.until("final"))["id"] == final["id"]
+        # Another box takes over; when the computer goes, the phone is told.
+        phone, at_phone = connect("person-1")
+        assert (await phone.until("ready"))["target"]["id"] == "t1"
+        computer.put(type="target", id="t2", language="de", label="Befund")
+        assert (await phone.until("target"))["target"]["id"] == "t2"
+        computer.hang_up()
+        await at_computer
+        assert (await phone.until("target", 2))["target"] is None
+        phone.put(type="target", id="t3", language="xx", label="")
+        assert (await phone.until("error"))["code"] == "invalid_target"
+        assert stranger.kinds() == ["ready"]
+        for line, task in ((phone, at_phone), (stranger, at_stranger)):
+            line.hang_up()
+            await task
+
+    asyncio.run(asyncio.wait_for(scene(), 20))
+
+
 class Loud:
     """Takes a window as speech when it is loud."""
     def reset(self):

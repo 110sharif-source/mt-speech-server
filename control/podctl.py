@@ -10,7 +10,9 @@
 There is never more than one pod on: start uses a running one, then the stopped ones, newest first, and only when no
 stopped one gets its GPU back it makes a new one from the same image and the same network volume.
 """
+import base64
 import hashlib
+import hmac
 import http.server
 import json
 import secrets
@@ -182,6 +184,13 @@ class Control:
         if self.env.get("STOP_SECRET"):
             values["STOP_API_KEY"] = "{{ RUNPOD_SECRET_%s }}" % self.env["STOP_SECRET"]
         return values
+
+    def pass_for(self, name, seconds):
+        """What lets a browser speak to the pod as this person for a while, without any key (app/keys.py reads it)."""
+        told = json.dumps({"name": name, "until": int(time.time() + seconds)}).encode()
+        body = base64.urlsafe_b64encode(told).decode()
+        secret = hashlib.sha256(self.env["ADMIN_KEY"].encode()).hexdigest()
+        return f"mtp_{body}." + hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
 
     def refresh(self, pod):
         """Gives a stopped pod today's image and settings. Its computer keeps the large parts of the image that did

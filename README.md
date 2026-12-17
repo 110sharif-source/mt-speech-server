@@ -87,6 +87,7 @@ python control/podctl.py panel
 |---|---|
 | `GET /health` | آماده بودن، وضعیت دو مدل، ثانیه‌های مانده تا خاموشی |
 | `WS /v1/stream` | صدای PCM16 تک‌کاناله ۱۶ کیلوهرتز؛ قالب پیام‌ها بالای `app/stream.py` |
+| همان `WS`، پیام `target` | رایانه کادر مقصد را نام می‌برد و گوشی برای آن ضبط می‌کند (`app/rooms.py`) |
 | `GET/POST/DELETE /v1/glossary` | واژه‌نامه؛ از جملهٔ بعد اثر دارد (`?language=fa` برای فارسی، همین‌طور جایگزینی‌ها) |
 | `POST/DELETE /v1/replacements` | جدول جایگزینی |
 | `GET /v1/corrections`، `PUT/DELETE /v1/corrections/{id}`، `GET …/audio` | اصلاح‌ها و صدای آن‌ها |
