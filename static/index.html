@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Sprache zu Text – Testseite</title>
+<style>
+:root { color-scheme: light dark; --bg: #f4f6f8; --card: #fff; --text: #1c2733; --dim: #5b6b80; --line: #d5dce4;
+  --main: #1d5fa8; --on: #fff; --red: #c0282d; --green: #1c7c4a; }
+@media (prefers-color-scheme: dark) { :root { --bg: #12181f; --card: #1b242e; --text: #e6ebf0; --dim: #93a1b1;
+  --line: #33414f; --main: #4b93e0; --on: #0c1219; --red: #ef6b6f; --green: #58c48a; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 860px; margin: 0 auto; padding: 16px 16px 40px; display: grid; gap: 14px;
+  grid-template-columns: minmax(0, 1fr); }
+h1 { font-size: 1.25rem; margin: 0; }
+h2 { font-size: 1rem; margin: 0 0 8px; }
+section, details { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+summary { font-weight: 600; cursor: pointer; }
+button, input, textarea { font: inherit; color: inherit; }
+button { min-height: 40px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card); cursor: pointer; }
+button.main { background: var(--main); border-color: var(--main); color: var(--on); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+:focus-visible { outline: 3px solid var(--main); outline-offset: 2px; }
+input[type=text], input[type=password], textarea { width: 100%; min-height: 40px; padding: 7px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+textarea { resize: vertical; }
+p { margin: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.row > input { flex: 1 1 180px; width: auto; min-width: 0; }
+.row > label { display: inline-flex; gap: 6px; align-items: center; min-height: 40px; }
+.dim { color: var(--dim); font-size: .88rem; overflow-wrap: anywhere; }
+.bad { color: var(--red); }
+.good { color: var(--green); }
+#hold { width: 100%; min-height: 112px; font-size: 1.15rem; font-weight: 600; border-radius: 14px;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#hold.on { background: var(--red); border-color: var(--red); }
+#note:not(:empty) { margin-top: 10px; }
+#sentences { display: grid; gap: 12px; }
+.sentence { display: grid; gap: 6px; }
+.sentence + .sentence { border-top: 1px solid var(--line); padding-top: 12px; }
+.live { color: var(--dim); font-style: italic; }
+details > form, details > p { margin-top: 10px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; max-height: 220px; overflow: auto; }
+.chip { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px;
+  padding-left: 10px; overflow-wrap: anywhere; }
+.chip button { border: 0; min-height: 36px; min-width: 36px; padding: 0; background: none; color: var(--dim); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sprache zu Text – Testseite</h1>
+  <p class="dim">Nur für erfundene Texte. Keine Patientendaten sprechen oder eingeben.</p>
+
+  <section id="power" hidden>
+    <div class="row">
+      <button id="powerOn" class="main" type="button">Server einschalten</button>
+      <button id="powerOff" type="button">Server ausschalten</button>
+      <strong id="powerState" role="status">Status wird gelesen …</strong>
+    </div>
+    <div id="powerMore" class="dim"></div>
+  </section>
+
+  <section>
+    <form id="accessForm" class="row">
+      <input id="key" type="password" autocomplete="off" placeholder="API-Schlüssel" aria-label="API-Schlüssel">
+      <button type="submit">Verbinden</button>
+    </form>
+    <div id="link" class="dim" role="status">Nicht verbunden.</div>
+  </section>
+
+  <section>
+    <button id="hold" class="main" type="button" disabled>Gedrückt halten und sprechen</button>
+    <div id="note" class="bad" role="alert"></div>
+  </section>
+
+  <section>
+    <h2>Text</h2>
+    <div id="sentences"><p class="dim" id="empty">Noch nichts gesprochen.</p></div>
+  </section>
+
+  <details open>
+    <summary>Wörterbuch</summary>
+    <form id="termForm" class="row">
+      <input id="term" type="text" maxlength="120" placeholder="Neuer Fachbegriff" aria-label="Neuer Fachbegriff">
+      <label><input id="priority" type="checkbox"> bevorzugt</label>
+      <button type="submit">Hinzufügen</button>
+    </form>
+    <div id="terms" class="chips"></div>
+  </details>
+
+  <details>
+    <summary>Ersetzungen</summary>
+    <p class="dim">Wird im genauen Text immer ersetzt, nur ganze Wörter.</p>
+    <form id="swapForm" class="row">
+      <input id="swapFrom" type="text" maxlength="120" placeholder="Erkannt als" aria-label="Erkannt als">
+      <input id="swapTo" type="text" maxlength="120" placeholder="Ersetzen durch" aria-label="Ersetzen durch">
+      <button type="submit">Hinzufügen</button>
+    </form>
+    <div id="swaps" class="chips"></div>
+  </details>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const ERRORS = {
+  unauthorized: "Der API-Schlüssel ist falsch.", not_ready: "Die Modelle sind noch nicht geladen.",
+  training: "Gerade läuft ein Training; danach geht es weiter.", invalid_audio: "Der Ton kam fehlerhaft an.",
+  "this sentence is no longer kept": "Der Ton dieses Satzes ist nicht mehr vorhanden.",
+};
+// On the pod's own page the API is this address; in the local panel the panel names it.
+const state = { base: location.origin, key: "", panel: false, socket: null, ready: false, recording: false,
+  retry: 0, audio: null, release: 0, ending: null, ended: null, take: 0 };
+
+function note(text) { $("note").textContent = text || ""; }
+function make(tag, attributes = {}, text = "") {
+  const node = Object.assign(document.createElement(tag), attributes);
+  if (text) node.textContent = text;
+  return node;
+}
+async function api(method, path, body) {
+  const headers = { Authorization: "Bearer " + state.key };
+  if (body) headers["Content-Type"] = "application/json";
+  const answer = await fetch(state.base + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await answer.json().catch(() => ({}));
+  if (!answer.ok) throw new Error(ERRORS[data.detail] || data.detail || "Fehler " + answer.status);
+  return data;
+}
+
+// ---------- Connection ----------
+function setLink(text, ready) {
+  state.ready = ready;
+  $("link").textContent = text;
+  $("link").className = ready ? "good" : "dim";
+  if (!state.recording) $("hold").disabled = !ready;
+}
+function disconnect(text) {
+  clearTimeout(state.retry);
+  stopRecording();
+  const old = state.socket;
+  state.socket = null;
+  if (old) old.close();
+  setLink(text, false);
+}
+function connect() {
+  if (!state.key || !state.base) return;
+  disconnect("Verbindung wird aufgebaut …");
+  const socket = new WebSocket(state.base.replace(/^http/, "ws") + "/v1/stream");
+  let refused = false;
+  state.socket = socket;
+  socket.onopen = () => socket.send(JSON.stringify({ type: "auth", key: state.key }));
+  socket.onmessage = (message) => {
+    const event = JSON.parse(message.data);
+    if (event.type === "ready") {
+      setLink("Verbunden als " + event.user + ".", true);
+      loadGlossary();
+    } else if (event.type === "live") showLive(event);
+    else if (event.type === "final") showFinal(event);
+    else if (event.type === "drop") removeSentence(event.id);
+    else if (event.type === "error") {
+      refused = event.code === "unauthorized";
+      note(ERRORS[event.code] || event.code);
+      if (refused && !state.panel) sessionStorage.removeItem("key");
+      if (event.id) removeSentence(event.id);
+    }
+  };
+  socket.onclose = () => {
+    if (state.socket !== socket) return;
+    state.socket = null;
+    stopRecording();
+    document.querySelectorAll(".sentence[data-open]").forEach((node) => node.remove());
+    $("empty").hidden = !!document.querySelector(".sentence");
+    setLink(refused ? "Nicht verbunden." : "Verbindung getrennt; neuer Versuch …", false);
+    if (!refused) state.retry = setTimeout(connect, 3000);
+  };
+}
+$("accessForm").onsubmit = (event) => {
+  event.preventDefault();
+  state.key = $("key").value.trim();
+  $("key").value = "";
+  if (state.key) sessionStorage.setItem("key", state.key);
+  note("");
+  connect();
+};
+
+// ---------- Sentences ----------
+function known(id) { return document.querySelector(`.sentence[data-id="${CSS.escape(id)}"]`); }
+function sentence(id) {
+  let node = known(id);
+  if (!node) {
+    $("empty").hidden = true;
+    node = make("div", { className: "sentence" });
+    node.dataset.id = id;
+    node.dataset.open = "1";
+    node.append(make("p", { className: "live" }, "…"));
+    $("sentences").append(node);
+    node.scrollIntoView({ block: "nearest" });
+  }
+  return node;
+}
+function removeSentence(id) {
+  known(id)?.remove();
+  $("empty").hidden = !!document.querySelector(".sentence");
+}
+function showLive(event) {
+  const node = sentence(event.id);
+  if (node.dataset.open) node.querySelector(".live").textContent = event.text;
+}
+function showFinal(event) {
+  const node = sentence(event.id);
+  delete node.dataset.open;
+  const text = make("textarea", { value: event.text, rows: Math.max(1, Math.ceil(event.text.length / 75)) });
+  text.setAttribute("aria-label", "Genauer Text");
+  const save = make("button", { type: "button" }, "Korrektur speichern");
+  const info = make("span", { className: "dim" }, `${event.seconds.toFixed(1)} s Ton`
+    + ` · genauer Text nach ${(event.took_ms / 1000).toFixed(1)} s`);
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      const { correction } = await api("PUT", "/v1/corrections/" + event.id, { text: text.value });
+      info.textContent = correction.set === "test" ? "Gespeichert (Testsatz)." : "Gespeichert (Trainingssatz).";
+      info.className = "good";
+    } catch (error) {
+      info.textContent = error.message;
+      info.className = "bad";
+    }
+    save.disabled = false;
+  };
+  const row = make("div", { className: "row" });
+  row.append(save, info);
+  node.replaceChildren(text, make("p", { className: "dim" }, "Vorläufig: " + (event.live_text || "–")), row);
+}
+
+// ---------- Recording ----------
+async function openAudio() {
+  clearTimeout(state.release);
+  if (state.audio) {
+    await state.audio.context.resume();
+    return state.audio;
+  }
+  if (!navigator.mediaDevices) throw new Error("Das Mikrofon geht nur über HTTPS oder auf diesem Rechner.");
+  const media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false,
+    noiseSuppression: true, autoGainControl: true } });
+  let context, source;
+  try {
+    context = new AudioContext({ sampleRate: 16000 });
+    source = context.createMediaStreamSource(media);
+  } catch { // Some browsers take only the microphone's own rate; the worklet converts then.
+    context = new AudioContext();
+    source = context.createMediaStreamSource(media);
+  }
+  await context.audioWorklet.addModule("/recorder-worklet.js");
+  const recorder = new AudioWorkletNode(context, "recorder", { numberOfOutputs: 0 });
+  state.audio = { media, context, source, recorder, running: false };
+  return state.audio;
+}
+function closeAudio() {
+  if (!state.audio || state.recording) return;
+  state.audio.media.getTracks().forEach((track) => track.stop());
+  state.audio.context.close();
+  state.audio = null;
+}
+async function startRecording() {
+  if (state.recording || !state.ready) return;
+  const take = state.take += 1;
+  state.recording = true;
+  note("");
+  $("hold").classList.add("on");
+  $("hold").textContent = "Mikrofon wird geöffnet …";
+  try {
+    await state.ending; // The end of the recording before is still on its way out of the recorder.
+    const audio = await openAudio();
+    if (!state.recording || take !== state.take) { // Let go while the browser still asked for the microphone.
+      if (!state.recording) state.release = setTimeout(closeAudio, 20000);
+      return;
+    }
+    const socket = state.socket;
+    const open = () => socket.readyState === WebSocket.OPEN;
+    audio.recorder.port.onmessage = (message) => {
+      if (message.data === "end") {
+        audio.source.disconnect();
+        if (open()) socket.send(JSON.stringify({ type: "stop" }));
+        state.ended();
+      } else if (open()) socket.send(message.data);
+    };
+    socket.send(JSON.stringify({ type: "start" }));
+    audio.source.connect(audio.recorder);
+    audio.running = true;
+    $("hold").textContent = "Aufnahme läuft – loslassen zum Beenden";
+  } catch (error) {
+    stopRecording();
+    note(error.name === "NotAllowedError" ? "Das Mikrofon ist nicht erlaubt." : error.message);
+  }
+}
+function stopRecording() {
+  if (!state.recording) return;
+  state.recording = false;
+  $("hold").classList.remove("on");
+  $("hold").textContent = "Gedrückt halten und sprechen";
+  $("hold").disabled = !state.ready;
+  if (state.audio?.running) {
+    state.audio.running = false;
+    state.ending = new Promise((resolve) => { state.ended = resolve; });
+    state.audio.recorder.port.postMessage("flush");
+    // The microphone is let go soon after the last recording, not only when the page is left.
+    state.release = setTimeout(closeAudio, 20000);
+  }
+}
+$("hold").addEventListener("pointerdown", (event) => {
+  if (event.button) return;
+  $("hold").setPointerCapture(event.pointerId);
+  startRecording();
+});
+["pointerup", "pointercancel", "lostpointercapture", "blur"].forEach((name) =>
+  $("hold").addEventListener(name, stopRecording));
+$("hold").addEventListener("contextmenu", (event) => event.preventDefault());
+$("hold").addEventListener("keydown", (event) => {
+  if (event.key !== " " && event.key !== "Enter") return;
+  event.preventDefault();
+  if (!event.repeat) startRecording();
+});
+$("hold").addEventListener("keyup", (event) => { if (event.key === " " || event.key === "Enter") stopRecording(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopRecording(); });
+
+// ---------- Glossary ----------
+function chips(host, rows, label, remove) {
+  host.replaceChildren(...rows.map((row) => {
+    const chip = make("span", { className: "chip" }, label(row));
+    const button = make("button", { type: "button" }, "×");
+    button.setAttribute("aria-label", label(row) + " entfernen");
+    button.onclick = () => attempt(() => remove(row));
+    chip.append(button);
+    return chip;
+  }));
+  if (!rows.length) host.append(make("span", { className: "dim" }, "Noch leer."));
+}
+async function attempt(action) {
+  try {
+    await action();
+    note("");
+    await loadGlossary();
+  } catch (error) { note(error.message); }
+}
+async function loadGlossary() {
+  try {
+    const { terms, replacements } = await api("GET", "/v1/glossary");
+    chips($("terms"), terms.reverse(), (row) => row.term + (row.priority ? " ★" : ""),
+      (row) => api("DELETE", "/v1/glossary?term=" + encodeURIComponent(row.term)));
+    chips($("swaps"), replacements.reverse(), (row) => row.from + " → " + row.to,
+      (row) => api("DELETE", "/v1/replacements?source=" + encodeURIComponent(row.from)));
+  } catch (error) { note(error.message); }
+}
+$("termForm").onsubmit = (event) => {
+  event.preventDefault();
+  const term = $("term").value.trim();
+  if (!term) return;
+  attempt(async () => {
+    await api("POST", "/v1/glossary", { terms: [{ term, priority: $("priority").checked }] });
+    $("term").value = "";
+  });
+};
+$("swapForm").onsubmit = (event) => {
+  event.preventDefault();
+  const from = $("swapFrom").value.trim(), to = $("swapTo").value.trim();
+  if (!from || !to) return;
+  attempt(async () => {
+    await api("POST", "/v1/replacements", { from, to });
+    $("swapFrom").value = $("swapTo").value = "";
+  });
+};
+
+// ---------- Power (only in the local panel) ----------
+const STATES = { off: "Ausgeschaltet", starting: "Wird eingeschaltet …", ready: "Eingeschaltet und bereit",
+  training: "Eingeschaltet, Training läuft", error: "Eingeschaltet, aber ein Modell lädt nicht",
+  unknown: "Status nicht lesbar" };
+const MODELS = { waiting: "wartet", downloading: "wird heruntergeladen", loading: "wird geladen", ready: "bereit",
+  paused: "pausiert", error: "Fehler" };
+async function panel(method, path) {
+  const answer = await fetch("/control/" + path, { method, headers: { "X-Panel": "1" } });
+  return answer.ok ? answer.json() : null;
+}
+function showPower(info) {
+  $("powerState").textContent = STATES[info.state] || info.state;
+  $("powerState").className = { ready: "good", error: "bad" }[info.state] || "";
+  $("powerOn").disabled = !!info.busy || info.state !== "off";
+  $("powerOff").disabled = info.state === "off" || info.state === "unknown";
+  const parts = [];
+  if (info.message) parts.push(info.message);
+  if (info.health) {
+    parts.push("Live-Modell " + MODELS[info.health.models.live],
+      "genaues Modell " + MODELS[info.health.models.accurate]);
+    if (info.health.ready) parts.push("schaltet sich in " + Math.ceil(info.health.stops_in_s / 60) + " min ab");
+    if (info.health.auto_stop_problem) {
+      parts.push("automatisches Abschalten klappt nicht: " + info.health.auto_stop_problem);
+    }
+  }
+  if (info.hours != null) {
+    parts.push("läuft seit " + Math.round(info.hours * 60) + " min", "etwa " + info.cost.toFixed(2) + " $", info.gpu);
+  }
+  if (info.url) parts.push(info.url);
+  $("powerMore").textContent = parts.join(" · ");
+  if (info.state === "ready") {
+    if (state.base !== info.url || state.key !== info.key) {
+      state.base = info.url;
+      state.key = info.key;
+      connect();
+    }
+  } else if (info.state !== "unknown" && state.base) {
+    disconnect("Der Server ist nicht bereit.");
+    state.base = "";
+  }
+}
+async function poll() {
+  showPower(await panel("GET", "status").catch(() => null) || { state: "unknown" });
+  setTimeout(poll, 5000);
+}
+async function order(button, path) {
+  button.disabled = true;
+  showPower(await panel("POST", path).catch(() => null) || { state: "unknown" });
+}
+$("powerOn").onclick = () => order($("powerOn"), "start");
+$("powerOff").onclick = () => order($("powerOff"), "stop");
+
+(async () => {
+  const local = ["127.0.0.1", "localhost"].includes(location.hostname);
+  const info = local ? await panel("GET", "status").catch(() => null) : null;
+  if (info) {
+    state.panel = true;
+    state.base = "";
+    $("power").hidden = false;
+    $("accessForm").hidden = true;
+    showPower(info);
+    setTimeout(poll, 5000);
+  } else {
+    state.key = sessionStorage.getItem("key") || "";
+    connect();
+  }
+})();
+</script>
+</body>
+</html>

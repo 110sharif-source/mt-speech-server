@@ -1,0 +1,13 @@
+# The API's environment (/opt/app, Python 3.12). Versions as tested on 2026-12-17.
+fastapi==0.168.2
+uvicorn==0.58.0
+websockets==17.4
+faster-whisper==1.2.1
+ctranslate2==4.9.3
+numpy==2.5.5
+onnxruntime==1.32.0
+rapidfuzz==4.0.0
+huggingface-hub>=1.0
+# CUDA 12 libraries for CTranslate2 on the GPU.
+nvidia-cublas-cu12>=12.4,<13
+nvidia-cudnn-cu12>=9,<10

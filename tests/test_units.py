@@ -1,0 +1,253 @@
+"""Everything that needs no model: python -m pytest tests (DATA_ROOT is a folder of its own)."""
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import urllib.error
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+os.environ.setdefault("DATA_ROOT", tempfile.mkdtemp(prefix="speech-test-"))
+sys.path[:0] = [str(Path(__file__).resolve().parent.parent), str(Path(__file__).resolve().parent.parent / "control")]
+
+from app import dataset, evaluate, glossary, keys, power, store  # noqa: E402
+from app.segmenter import WINDOW, Segmenter  # noqa: E402
+import podctl  # noqa: E402
+
+store.prepare()
+
+
+@pytest.fixture(autouse=True)
+def empty():
+    for path in [*store.CONFIG.glob("*.json"), *store.AUDIO.glob("*"), store.METADATA]:
+        path.unlink(missing_ok=True)
+
+
+def words(text):
+    return len(text.split())
+
+
+def test_the_heard_term_comes_first_and_the_budget_holds():
+    glossary.add([f"Fachwort{i}" for i in range(300)] + ["Cholezystektomie", "Sigmadivertikulitis"])
+    glossary.add([{"term": "Wichtig", "priority": True}] + [f"Neu{i}" for i in range(50)])
+    chosen = glossary.select("der patient kam zur cole zystektomi", words, budget=20)
+    assert chosen[:2] == ["Cholezystektomie", "Wichtig"]
+    assert len(chosen) == 20
+
+
+def test_terms_are_updated_not_doubled():
+    glossary.add(["Ileus"])
+    glossary.add([{"term": "ileus", "priority": True}])
+    assert [(t["term"], t["priority"]) for t in glossary.terms()] == [("ileus", True)]
+    assert glossary.remove("ILEUS") and not glossary.remove("Ileus")
+    with pytest.raises(ValueError):
+        glossary.add([" "])
+
+
+def test_replacements_take_whole_words_once():
+    glossary.set_replacement("CT", "Computertomographie")
+    glossary.set_replacement("Computertomographie", "falsch")
+    assert glossary.apply_replacements("Das ct, nicht CTG.") == "Das Computertomographie, nicht CTG."
+
+
+def wait(number, text="Satz", user="a"):
+    key = f"{number:032x}"
+    dataset.pending.put(key, {"audio": np.zeros(1600, dtype=np.float32), "text": text, "live_text": "", "user": user,
+                              "model": "base"})
+    return key
+
+
+def test_about_15_percent_are_test_sentences_and_stay_so():
+    for number in range(100):
+        dataset.save_correction(wait(number), f"Satz Nummer {number}", "a")
+    sets = {row["id"]: row["set"] for row in dataset.rows()}
+    assert 14 <= sum(value == "test" for value in sets.values()) <= 16
+    tested = next(key for key, value in sets.items() if value == "test")
+    assert dataset.save_correction(tested, "Ganz anders", "a")["set"] == "test"
+    train, test = dataset.training_sets(dataset.rows())
+    assert not {r["id"] for r in train} & {r["id"] for r in test}
+
+
+def test_the_same_text_is_never_learned_and_examined():
+    for number in range(4):
+        dataset.save_correction(wait(number), f"Satz {number}", "a")
+    assert dataset.save_correction(wait(9), "satz 3.", "a")["set"] == "test"
+    # A training sentence that is later given a test sentence's text is left out of the training.
+    dataset.save_correction(f"{0:032x}", "Satz 3", "a")
+    assert len(dataset.training_sets(dataset.rows())[0]) == 2
+
+
+def test_only_the_speaker_or_an_admin_corrects():
+    key = wait(1, user="a")
+    with pytest.raises(KeyError):
+        dataset.save_correction(key, "x", "b")
+    assert dataset.save_correction(key, "x", "owner", admin=True)["user"] == "a"
+    with pytest.raises(KeyError):
+        dataset.save_correction("../../etc", "x", "a")
+    assert dataset.delete(key) and not list(store.AUDIO.glob("*"))
+
+
+def test_keys(monkeypatch):
+    monkeypatch.setenv("ADMIN_KEY_SHA256", keys.fingerprint("chef"))
+    assert keys.check("chef")["admin"] and keys.check("") is None and keys.check("falsch") is None
+    key = keys.create("Phone")
+    assert keys.check(key) == {"name": "Phone", "admin": False}
+    assert key not in (store.CONFIG / "api_keys.json").read_text()
+    assert keys.remove("Phone") and keys.check(key) is None
+
+
+def test_error_rates():
+    assert evaluate.rates([("Der Patient ist stabil.", "der patient ist stabil")]) == {"wer": 0, "cer": 0}
+    assert evaluate.rates([("eins zwei drei vier", "eins zwo drei vier")])["wer"] == 0.25
+
+
+class Loud:
+    """Takes a window as speech when it is loud."""
+    def reset(self):
+        pass
+
+    def __call__(self, window):
+        return float(np.abs(window).max() > 0.1)
+
+
+def run(segmenter, pattern):
+    """pattern: (loud, seconds) pairs, given in odd pieces."""
+    sound = np.concatenate([np.full(int(16000 * s), 0.5 if loud else 0, dtype=np.float32) for loud, s in pattern])
+    events = []
+    for start in range(0, len(sound), 777):
+        events += segmenter.feed(sound[start:start + 777])
+    return events + segmenter.flush()
+
+
+def test_pauses_cut_sentences():
+    events = run(Segmenter(Loud(), 700), [(0, 1), (1, 2), (0, .4), (1, 1), (0, 1), (1, 1)])
+    assert [k for k, _ in events if k != "audio"] == ["open", "close", "open", "close"]
+    first = next(v for k, v in events if k == "close")
+    assert 3.9 < len(first) / 16000 < 4.6
+    # What the live model gets is exactly what the accurate one gets.
+    sent = np.concatenate([v for k, v in events if k == "audio"])
+    assert len(sent) == sum(len(v) for k, v in events if k == "close")
+
+
+def test_a_click_is_no_sentence_and_endless_speech_is_cut():
+    assert [k for k, _ in run(Segmenter(Loud(), 700), [(0, 1), (1, .05), (0, 1)]) if k != "audio"] == ["open", "drop"]
+    closes = [v for k, v in run(Segmenter(Loud(), 700), [(1, 60)]) if k == "close"]
+    assert len(closes) == 3 and max(map(len, closes)) <= 27 * 16000 + WINDOW
+
+
+def test_idle(monkeypatch):
+    stops = []
+    monkeypatch.setattr(power, "stop_pod", lambda: stops.append(1))
+    monkeypatch.setenv("RUNPOD_POD_ID", "p")
+    idle = power.Idle()
+    idle.check(False)
+    idle.last -= 31 * 60
+    idle.check(True)  # Training: counts as use, and afterwards the whole time starts again.
+    idle.check(False)
+    assert not stops
+    idle.last -= 31 * 60
+    idle.check(False)
+    assert stops == [1]
+
+
+# ---------- control/podctl.py against a RunPod that only exists here ----------
+
+
+class FakeRunPod(podctl.Control):
+    def __init__(self, pods=(), free=(), start_fails=False):
+        super().__init__({"RUNPOD_API_KEY": "k", "NETWORK_VOLUME_ID": "v", "DATA_CENTER": "EU-RO-1", "IMAGE": "i",
+                          "ADMIN_KEY": "geheim", "GPUS": "A,B"})
+        self.world, self.free, self.start_fails, self.calls = list(pods), free, start_fails, []
+
+    def call(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        if (method, path) == ("GET", "/pods"):
+            return {"pods": self.world}
+        if (method, path) == ("POST", "/pods"):
+            if body["gpu"]["id"] not in self.free:
+                raise podctl.ApiProblem(400, "no capacity")
+            self.world.append(pod("new", "RUNNING"))
+            return self.world[-1]
+        found = next(p for p in self.world if p["id"] == path.split("/")[2])
+        if body and body["action"] == "start":
+            if self.start_fails:
+                raise podctl.ApiProblem(400, "not enough free GPUs on the host")
+            found["status"] = "RUNNING"
+        if body and body["action"] == "stop":
+            found["status"] = "EXITED"
+        return found
+
+    def health(self, found):
+        return {"ready": True, "training": False, "models": {}} if found["status"] == "RUNNING" else None
+
+
+def pod(key, status, name="mt-speech", image="i"):
+    return {"id": key, "name": name, "status": status, "createdAt": "2026-12-17T10:00:00Z",
+            "startedAt": "2026-12-17T10:00:00Z", "cost": 0.5, "gpu": {"id": "A"}, "image": image}
+
+
+def test_start_takes_the_stopped_pod_and_sets_the_brake():
+    control = FakeRunPod([pod("old", "EXITED"), pod("foreign", "RUNNING", "other")])
+    assert control.start(step=0) == "https://old-8000.proxy.runpod.net"
+    _, _, body = next(c for c in control.calls if c[1] == "/pods/old/action")
+    assert body["action"] == "start" and body["stopAt"].endswith("Z")
+
+
+def test_start_makes_a_new_pod_when_the_gpu_is_taken():
+    control = FakeRunPod([pod("old", "EXITED")], free=["B"], start_fails=True)
+    assert "new" in control.start(step=0)
+    body = [c[2] for c in control.calls if c[:2] == ("POST", "/pods")][-1]
+    assert body["gpu"]["id"] == "B" and body["mounts"]["network"][0] == {"volumeId": "v", "path": "/workspace"}
+    assert "geheim" not in json.dumps(body)
+    assert all(c[0] != "DELETE" for c in control.calls)
+
+
+def test_a_stopped_pod_of_an_old_image_is_left_alone():
+    control = FakeRunPod([pod("old", "EXITED", image="older")], free=["A"])
+    assert "new" in control.start(step=0)
+    assert control.world[0]["status"] == "EXITED"
+
+
+def test_start_never_makes_a_second_pod():
+    control = FakeRunPod([pod("on", "RUNNING")], free=["A"])
+    control.start(step=0)
+    assert all(method == "GET" for method, *_ in control.calls)
+
+
+def test_no_gpu_is_said():
+    with pytest.raises(podctl.Problem, match="Keine der GPUs"):
+        FakeRunPod().start(step=0)
+
+
+def test_stop_is_never_terminate_and_leaves_other_pods():
+    control = FakeRunPod([pod("on", "RUNNING"), pod("foreign", "RUNNING", "other")])
+    assert control.stop() == 1
+    assert [c[2] for c in control.calls if c[0] == "POST"] == [{"action": "stop"}]
+    assert control.status()["state"] == "off"
+
+
+def test_the_panel_gives_the_key_only_to_its_own_page():
+    podctl.Panel.control = FakeRunPod([pod("on", "RUNNING")])
+    server = podctl.http.server.ThreadingHTTPServer(("127.0.0.1", 0), podctl.Panel)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/control/status"
+    assert podctl.get_json(url, headers={"X-Panel": "1"})["key"] == "geheim"
+    for headers in ({}, {"X-Panel": "1", "Host": "evil.example"}):
+        with pytest.raises(urllib.error.HTTPError):
+            podctl.get_json(url, headers=headers)
+    server.shutdown()
+
+
+def test_the_create_body_fits_runpods_schema():
+    """Field names of CreatePodRequest, https://api.runpod.io/v2/openapi.json, read on 2026-12-17."""
+    control = FakeRunPod(free=["A"])
+    control.create()
+    body = control.calls[-1][2]
+    assert set(body) <= {"name", "image", "cloud", "dataCenterIds", "gpu", "disk", "ports", "stopAt", "mounts", "env",
+                         "registry"}
+    assert set(body["gpu"]) == {"id", "count", "minCudaVersion"}
+    assert io.StringIO(json.dumps(body)).read()
