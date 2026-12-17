@@ -28,7 +28,32 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v7
+      # A builder of its own: pushing this big image with Docker's built-in one failed with "unknown blob".
+      - uses: docker/setup-buildx-action@v4
+      # The upload of 10 GB may break off; another try goes on with what is built and uploaded already.
+      - id: first
+        continue-on-error: true
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          provenance: false
+          tags: |
+            ${{ steps.name.outputs.image }}:latest
+            ${{ steps.name.outputs.image }}:${{ github.sha }}
+      - id: second
+        if: steps.first.outcome == 'failure'
+        continue-on-error: true
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          provenance: false
+          tags: |
+            ${{ steps.name.outputs.image }}:latest
+            ${{ steps.name.outputs.image }}:${{ github.sha }}
+      - if: steps.first.outcome == 'failure' && steps.second.outcome == 'failure'
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
