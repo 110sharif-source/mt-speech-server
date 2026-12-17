@@ -33,8 +33,9 @@ def command():
         os.environ.get("VLLM_BIN", "vllm"), "serve", str(FOLDER), "--served-model-name", NAME,
         "--host", "127.0.0.1", "--port", str(PORT),
         "--tokenizer-mode", "mistral", "--config-format", "mistral", "--load-format", "mistral",
-        # One token is 80 ms of sound: 4096 are over 5 minutes, a sentence here is at most 27 seconds.
-        "--max-model-len", os.environ.get("LIVE_MAX_LEN", "4096"), "--max-num-seqs", "8",
+        # One token is 80 ms of sound: 2048 are over 2 minutes, a sentence here is at most 27 seconds. The memory
+        # vLLM insists on grows with it: 4096 need 4.6 GiB, more than is left on a 24 GB card such as the L4.
+        "--max-model-len", os.environ.get("LIVE_MAX_LEN", "2048"), "--max-num-seqs", "8",
         "--gpu-memory-utilization", os.environ.get("LIVE_GPU_SHARE", "0.62"),
         # No compiling at the start: it would cost more than the three minutes a start may take.
         "--enforce-eager", *os.environ.get("LIVE_EXTRA_ARGS", "").split()]

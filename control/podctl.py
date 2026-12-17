@@ -27,6 +27,21 @@ STATIC = HERE.parent / "static"
 ENV = HERE / ".env"
 PORT = 4290
 ON = ("PROVISIONING", "STARTING", "RUNNING")
+# RunPod's GPU names and their memory in GB (docs.runpod.io/references/gpu-types), in the order they are tried:
+# cheap ones first, prices per hour as of 2026-12-17.
+GPUS = {
+    "NVIDIA RTX A6000": 48,  # 0.69 $
+    "NVIDIA A40": 48,  # 0.59 $, a little slower
+    "NVIDIA L40": 48,  # 0.82 $
+    "NVIDIA L40S": 48,  # 1.09 $
+    "NVIDIA RTX 6000 Ada Generation": 48,  # 1.09 $
+    "NVIDIA RTX 5000 Ada Generation": 32,
+    "NVIDIA RTX PRO 4500 Blackwell": 32,  # 1.15 $
+    "NVIDIA GeForce RTX 5090": 32,  # 1.39 $
+    "NVIDIA GeForce RTX 4090": 24,
+    "NVIDIA RTX A5000": 24,
+    "NVIDIA L4": 24,
+}
 TEMPLATE = """# Private. Never send this file to anyone and never put it into a chat or a repository.
 
 # RunPod > Settings > API Keys
@@ -41,8 +56,8 @@ REGISTRY_ID=
 # Only if the pod cannot stop itself: the NAME of a RunPod secret that holds a key allowed to stop pods
 STOP_SECRET=
 
-# In this order until one is free. All have 24 GB or more.
-GPUS=NVIDIA GeForce RTX 4090,NVIDIA RTX A5000,NVIDIA L4,NVIDIA RTX A6000,NVIDIA A40
+# Smallest GPU memory in GB; podctl.py holds the list of the GPUs and their order.
+MIN_GPU_GB=32
 MIN_CUDA=13.0
 # Emergency brake: RunPod itself stops the pod after so many hours, whatever happens.
 MAX_HOURS=8
@@ -113,6 +128,14 @@ class Control:
                  if p["name"] == self.name and p["status"] != "TERMINATED"]
         return sorted(found, key=lambda p: p.get("startedAt") or p["createdAt"], reverse=True)
 
+    def gpus(self):
+        """The GPUs a pod may have, in the order they are tried."""
+        least = float(self.env.get("MIN_GPU_GB") or 32)
+        found = [name for name, memory in GPUS.items() if memory >= least]
+        if not found:
+            raise Problem(f"Keine bekannte GPU hat {least:g} GB (MIN_GPU_GB in control/.env).")
+        return found
+
     def brake(self):
         return (datetime.now(timezone.utc) + timedelta(hours=self.hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -139,6 +162,8 @@ class Control:
         for pod in pods:
             if pod.get("image") not in (None, self.env["IMAGE"]):
                 continue  # Made from an older image: it would start the old program.
+            if (pod.get("gpu") or {}).get("id") not in self.gpus():
+                continue  # Its GPU has too little memory.
             try:
                 self.say(f"Pod {pod['id']} wird gestartet.")
                 return self.call("POST", f"/pods/{pod['id']}/action", {"action": "start", "stopAt": self.brake()})
@@ -166,9 +191,8 @@ class Control:
     def create(self):
         env = self.env
         volume, center = self.volume()
-        gpus = [g.strip() for g in (env.get("GPUS") or "NVIDIA GeForce RTX 4090").split(",") if g.strip()]
         problem = None
-        for gpu in gpus:
+        for gpu in self.gpus():
             body = {
                 "name": self.name, "image": env["IMAGE"], "cloud": "SECURE", "dataCenterIds": [center],
                 "gpu": {"id": gpu, "count": 1, "minCudaVersion": env.get("MIN_CUDA") or "13.0"},

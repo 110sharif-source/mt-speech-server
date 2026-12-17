@@ -157,10 +157,13 @@ def test_idle(monkeypatch):
 # ---------- control/podctl.py against a RunPod that only exists here ----------
 
 
+A, B = "NVIDIA RTX A6000", "NVIDIA A40"
+
+
 class FakeRunPod(podctl.Control):
     def __init__(self, pods=(), free=(), start_fails=False):
         super().__init__({"RUNPOD_API_KEY": "k", "NETWORK_VOLUME_ID": "v", "DATA_CENTER": "EU-RO-1", "IMAGE": "i",
-                          "ADMIN_KEY": "geheim", "GPUS": "A,B"})
+                          "ADMIN_KEY": "geheim"})
         self.world, self.free, self.start_fails, self.calls = list(pods), free, start_fails, []
 
     def call(self, method, path, body=None):
@@ -187,9 +190,9 @@ class FakeRunPod(podctl.Control):
         return {"ready": True, "training": False, "models": {}} if found["status"] == "RUNNING" else None
 
 
-def pod(key, status, name="mt-speech", image="i"):
+def pod(key, status, name="mt-speech", image="i", gpu="NVIDIA RTX A6000"):
     return {"id": key, "name": name, "status": status, "createdAt": "2026-12-17T10:00:00Z",
-            "startedAt": "2026-12-17T10:00:00Z", "cost": 0.5, "gpu": {"id": "A"}, "image": image}
+            "startedAt": "2026-12-17T10:00:00Z", "cost": 0.5, "gpu": {"id": gpu}, "image": image}
 
 
 def test_start_takes_the_stopped_pod_and_sets_the_brake():
@@ -200,28 +203,38 @@ def test_start_takes_the_stopped_pod_and_sets_the_brake():
 
 
 def test_start_makes_a_new_pod_when_the_gpu_is_taken():
-    control = FakeRunPod([pod("old", "EXITED")], free=["B"], start_fails=True)
+    control = FakeRunPod([pod("old", "EXITED")], free=[B], start_fails=True)
     assert "new" in control.start(step=0)
     body = [c[2] for c in control.calls if c[:2] == ("POST", "/pods")][-1]
-    assert body["gpu"]["id"] == "B" and body["mounts"]["network"][0] == {"volumeId": "v", "path": "/workspace"}
+    assert body["gpu"]["id"] == B and body["mounts"]["network"][0] == {"volumeId": "v", "path": "/workspace"}
     assert "geheim" not in json.dumps(body)
     assert all(c[0] != "DELETE" for c in control.calls)
 
 
 def test_a_stopped_pod_of_an_old_image_is_left_alone():
-    control = FakeRunPod([pod("old", "EXITED", image="older")], free=["A"])
+    control = FakeRunPod([pod("old", "EXITED", image="older")], free=[A])
     assert "new" in control.start(step=0)
     assert control.world[0]["status"] == "EXITED"
 
 
 def test_start_never_makes_a_second_pod():
-    control = FakeRunPod([pod("on", "RUNNING")], free=["A"])
+    control = FakeRunPod([pod("on", "RUNNING")], free=[A])
     control.start(step=0)
     assert all(method == "GET" for method, *_ in control.calls)
 
 
+def test_only_gpus_with_enough_memory():
+    control = FakeRunPod([pod("small", "EXITED", gpu="NVIDIA L4")], free=["NVIDIA L4", B])
+    assert "new" in control.start(step=0)
+    tried = [c[2]["gpu"]["id"] for c in control.calls if c[:2] == ("POST", "/pods")]
+    assert tried == [A, B] and control.world[0]["status"] == "EXITED"
+    assert all(podctl.GPUS[name] >= 32 for name in control.gpus())
+    control.env["MIN_GPU_GB"] = "48"
+    assert "NVIDIA GeForce RTX 5090" not in control.gpus() and B in control.gpus()
+
+
 def test_the_volume_may_be_given_by_name():
-    control = FakeRunPod(free=["A"])
+    control = FakeRunPod(free=[A])
     control.env["NETWORK_VOLUME_ID"] = "my_volume"
     control.create()
     assert control.calls[-1][2]["mounts"]["network"][0]["volumeId"] == "v"
@@ -256,7 +269,7 @@ def test_the_panel_gives_the_key_only_to_its_own_page():
 
 def test_the_create_body_fits_runpods_schema():
     """Field names of CreatePodRequest, https://api.runpod.io/v2/openapi.json, read on 2026-12-17."""
-    control = FakeRunPod(free=["A"])
+    control = FakeRunPod(free=[A])
     control.create()
     body = control.calls[-1][2]
     assert set(body) <= {"name", "image", "cloud", "dataCenterIds", "gpu", "disk", "ports", "stopAt", "mounts", "env",
