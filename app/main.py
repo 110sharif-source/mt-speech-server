@@ -163,6 +163,11 @@ def worklet():
                         headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/Vazir.woff2", include_in_schema=False)
+def persian_font():
+    return FileResponse(STATIC / "Vazir.woff2", media_type="font/woff2", headers={"Cache-Control": "max-age=86400"})
+
+
 @app.get("/health")
 def health():
     """Open and without secrets; does not count as use."""
@@ -178,29 +183,29 @@ async def stream(socket: WebSocket):
 
 
 @app.get("/v1/glossary")
-def glossary_list(_=Depends(caller)):
-    return {"terms": glossary.terms(), "replacements": glossary.replacements()}
+def glossary_list(language: str = "de", _=Depends(caller)):
+    return {"terms": glossary.terms(language), "replacements": glossary.replacements(language)}
 
 
 @app.post("/v1/glossary")
-def glossary_add(body: dict = Body(), _=Depends(caller)):
-    return {"terms": glossary.add(body.get("terms"))}
+def glossary_add(body: dict = Body(), language: str = "de", _=Depends(caller)):
+    return {"terms": glossary.add(body.get("terms"), language)}
 
 
 @app.delete("/v1/glossary")
-def glossary_remove(term: str, _=Depends(caller)):
-    gone_if_not(glossary.remove(term))
+def glossary_remove(term: str, language: str = "de", _=Depends(caller)):
+    gone_if_not(glossary.remove(term, language))
     return {"ok": True}
 
 
 @app.post("/v1/replacements")
-def replacement_set(body: dict = Body(), _=Depends(caller)):
-    return {"replacements": glossary.set_replacement(body.get("from"), body.get("to"))}
+def replacement_set(body: dict = Body(), language: str = "de", _=Depends(caller)):
+    return {"replacements": glossary.set_replacement(body.get("from"), body.get("to"), language)}
 
 
 @app.delete("/v1/replacements")
-def replacement_remove(source: str, _=Depends(caller)):
-    gone_if_not(glossary.remove_replacement(source))
+def replacement_remove(source: str, language: str = "de", _=Depends(caller)):
+    gone_if_not(glossary.remove_replacement(source, language))
     return {"ok": True}
 
 

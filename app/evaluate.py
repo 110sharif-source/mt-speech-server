@@ -24,8 +24,9 @@ def rates(pairs):
 
 
 def main():
-    _, tests = dataset.training_sets(dataset.rows())
-    model, settings, pairs = accurate.load(sys.argv[1]), store.settings(), []
+    settings = store.settings()
+    _, tests = dataset.training_sets(dataset.rows(), settings["language"])
+    model, pairs = accurate.load(sys.argv[1]), []
     for row in tests:
         text, _ = accurate.decode(model, dataset.read_wav(store.DATA / row["audio"]), row["live_text"], settings)
         pairs.append((row["corrected_text"], text))

@@ -1,9 +1,10 @@
 """WebSocket /v1/stream: sound in, text out.
 
 Client: {"type": "auth", "key"} first (a key in the address would end up in logs), then for each recording
-{"type": "start"}, binary frames of PCM16 little-endian 16 kHz mono, {"type": "stop"}.
-Server: {"type": "ready", "user"}; for each sentence {"type": "live", "id", "text"} again and again with the whole
-text so far, then {"type": "final", "id", "text", "live_text", "seconds", "terms"} or {"type": "drop", "id"};
+{"type": "start", "language": "de" or "fa"}, binary frames of PCM16 little-endian 16 kHz mono, {"type": "stop"}.
+Server: {"type": "ready", "user", "languages"}; for each sentence {"type": "live", "id", "text"} again and again with
+the whole text so far (once and empty in a language the live model does not know), then {"type": "final", "id", "text", "live_text", "seconds", "terms", "language"} or
+{"type": "drop", "id"};
 {"type": "stopped"} when everything of a recording has been sent; {"type": "error", "code"}.
 """
 import asyncio
@@ -27,7 +28,7 @@ class Stream:
     def __init__(self, socket, service):
         self.socket, self.service = socket, service
         self.segmenter = self.sentence = self.key = None
-        self.recording = False
+        self.recording, self.language = False, "de"
         self.finals = asyncio.Queue()
         self.sending = asyncio.Lock()
 
@@ -47,7 +48,7 @@ class Stream:
             await self.socket.close(4401)
             return
         self.user = user["name"]
-        await self.send(type="ready", user=self.user)
+        await self.send(type="ready", user=self.user, languages=list(store.LANGUAGES))
         worker = asyncio.create_task(self._finals())
         try:
             while True:
@@ -68,7 +69,13 @@ class Stream:
             if not self.service.ready:
                 await self.send(type="error", code="training" if self.service.training else "not_ready")
                 return
-            self.segmenter = Segmenter(Vad(), store.settings()["pause_ms"])
+            settings = store.settings()
+            language = event.get("language", settings["language"])
+            if not isinstance(language, str) or language not in store.LANGUAGES:
+                await self.send(type="error", code="unknown_language")
+                return
+            self.language = language
+            self.segmenter = Segmenter(Vad(), settings["pause_ms"])
             self.recording = True
         elif event.get("type") == "stop" and self.recording:
             self.recording = False
@@ -88,15 +95,20 @@ class Stream:
         for kind, value in events:
             if kind == "open":
                 self.key = uuid.uuid4().hex
-                self.sentence = self._live(self.key)
+                if store.LANGUAGES[self.language]["live"]:
+                    self.sentence = self._live(self.key)
+                else:
+                    await self.send(type="live", id=self.key, text="")  # Only that a sentence has begun.
             elif kind == "audio":
-                self.sentence.add(value)
+                if self.sentence:
+                    self.sentence.add(value)
             elif kind == "drop":
-                self.sentence.cancel()
-                self.sentence = None
+                if self.sentence:
+                    self.sentence.cancel()
+                    self.sentence = None
                 await self.send(type="drop", id=self.key)
             elif kind == "close":
-                self.finals.put_nowait((self.key, self.sentence, value))
+                self.finals.put_nowait((self.key, self.sentence, value, self.language))
                 self.sentence = None
 
     def _live(self, key):
@@ -118,15 +130,17 @@ class Stream:
                 if job is not None:
                     await self.send(type="error", code="not_ready", id=job[0])
 
-    async def _final(self, key, sentence, audio):
+    async def _final(self, key, sentence, audio, language):
         begun = time.monotonic()
-        live_text = await sentence.finish()
-        text, terms, model = await asyncio.to_thread(self.service.accurate.transcribe, audio, live_text)
+        live_text = await sentence.finish() if sentence else ""
+        text, terms, model = await asyncio.to_thread(self.service.accurate.transcribe, audio, live_text,
+                                                     language)
         self.service.touch()
         if not text:
             await self.send(type="drop", id=key)
             return
         dataset.pending.put(key, {"audio": audio, "text": text, "live_text": live_text, "user": self.user,
-                                  "model": model})
+                                  "model": model, "language": language})
         await self.send(type="final", id=key, text=text, live_text=live_text, terms=terms,
+                        language=language,
                         seconds=round(len(audio) / 16000, 2), took_ms=round((time.monotonic() - begun) * 1000))

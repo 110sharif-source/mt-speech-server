@@ -1,4 +1,5 @@
 """Everything that needs no model: python -m pytest tests (DATA_ROOT is a folder of its own)."""
+import asyncio
 import io
 import json
 import os
@@ -14,7 +15,7 @@ import pytest
 os.environ.setdefault("DATA_ROOT", tempfile.mkdtemp(prefix="speech-test-"))
 sys.path[:0] = [str(Path(__file__).resolve().parent.parent), str(Path(__file__).resolve().parent.parent / "control")]
 
-from app import dataset, evaluate, glossary, keys, power, store  # noqa: E402
+from app import accurate, dataset, evaluate, glossary, keys, power, store, stream  # noqa: E402
 from app.segmenter import WINDOW, Segmenter  # noqa: E402
 import podctl  # noqa: E402
 
@@ -54,10 +55,10 @@ def test_replacements_take_whole_words_once():
     assert glossary.apply_replacements("Das ct, nicht CTG.") == "Das Computertomographie, nicht CTG."
 
 
-def wait(number, text="Satz", user="a"):
+def wait(number, text="Satz", user="a", language="de"):
     key = f"{number:032x}"
     dataset.pending.put(key, {"audio": np.zeros(1600, dtype=np.float32), "text": text, "live_text": "", "user": user,
-                              "model": "base"})
+                              "model": "base", "language": language})
     return key
 
 
@@ -68,7 +69,7 @@ def test_about_15_percent_are_test_sentences_and_stay_so():
     assert 14 <= sum(value == "test" for value in sets.values()) <= 16
     tested = next(key for key, value in sets.items() if value == "test")
     assert dataset.save_correction(tested, "Ganz anders", "a")["set"] == "test"
-    train, test = dataset.training_sets(dataset.rows())
+    train, test = dataset.training_sets(dataset.rows(), "de")
     assert not {r["id"] for r in train} & {r["id"] for r in test}
 
 
@@ -78,7 +79,7 @@ def test_the_same_text_is_never_learned_and_examined():
     assert dataset.save_correction(wait(9), "satz 3.", "a")["set"] == "test"
     # A training sentence that is later given a test sentence's text is left out of the training.
     dataset.save_correction(f"{0:032x}", "Satz 3", "a")
-    assert len(dataset.training_sets(dataset.rows())[0]) == 2
+    assert len(dataset.training_sets(dataset.rows(), "de")[0]) == 2
 
 
 def test_only_the_speaker_or_an_admin_corrects():
@@ -103,6 +104,124 @@ def test_keys(monkeypatch):
 def test_error_rates():
     assert evaluate.rates([("Der Patient ist stabil.", "der patient ist stabil")]) == {"wer": 0, "cer": 0}
     assert evaluate.rates([("eins zwei drei vier", "eins zwo drei vier")])["wer"] == 0.25
+
+
+def test_each_language_has_its_own_glossary_and_training_data():
+    glossary.add(["Ileus"])
+    glossary.add(["کوله‌سیستکتومی"], "fa")
+    glossary.set_replacement("سی تی", "سی‌تی اسکن", "fa")
+    assert [t["term"] for t in glossary.terms()] == ["Ileus"] and not glossary.replacements()
+    assert glossary.select("", words, language="fa") == ["کوله‌سیستکتومی"]
+    assert glossary.apply_replacements("سی تی شکم", "fa") == "سی‌تی اسکن شکم"
+    with pytest.raises(ValueError):
+        glossary.terms("../x")
+    for number in range(12):
+        dataset.save_correction(wait(number), f"Satz {number}", "a")
+        dataset.save_correction(wait(100 + number, language="fa"), f"جملهٔ {number}", "a")
+    for language in ("de", "fa"):
+        train, test = dataset.training_sets(dataset.rows(), language)
+        assert len(train) + len(test) == 12 and len(test) == 2
+        assert {r["language"] for r in train + test} == {language}
+    row = dict(dataset.rows()[0])
+    del row["language"]  # As saved before there were two.
+    assert dataset.language_of(row) == "de"
+
+
+class FakeWhisper:
+    class hf_tokenizer:
+        @staticmethod
+        def encode(text, add_special_tokens):
+            return type("E", (), {"ids": text.split()})
+
+    def __init__(self, text):
+        self.text, self.calls = text, []
+
+    def transcribe(self, audio, **options):
+        self.calls.append(options)
+        return [type("S", (), {"text": self.text})], None
+
+
+def test_persian_is_heard_as_persian():
+    model = FakeWhisper(" بيمار با كوله سیستکتومی")
+    settings = {**store.settings(), "language": "fa"}
+    assert accurate.decode(model, None, "", settings)[0] == "بیمار با کوله سیستکتومی"
+    assert len(model.calls) == 1 and model.calls[0]["language"] == "fa"
+    assert model.calls[0]["initial_prompt"] == settings["initial_prompt_fa"]
+    # More terms than fit: what is heard first says which ones go along.
+    glossary.add(["کوله‌سیستکتومی"] + [f"واژهٔ{i}" for i in range(300)], "fa")
+    _, terms = accurate.decode(model, None, "", settings)
+    assert len(model.calls) == 3 and model.calls[1]["hotwords"] is None and terms[0] == "کوله‌سیستکتومی"
+
+
+def test_german_goes_to_the_live_model_and_persian_does_not(monkeypatch):
+    started = []
+
+    class Live:
+        def __init__(self, on_text):
+            started.append(self)
+
+        def add(self, samples):
+            pass
+
+        def cancel(self):
+            pass
+
+        async def finish(self):
+            return "vorläufig"
+
+    class Socket:
+        def __init__(self, orders):
+            self.orders, self.sent, self.done = orders, [], asyncio.Event()
+
+        async def accept(self):
+            pass
+
+        async def receive_text(self):
+            return json.dumps({"type": "auth", "key": "chef"})
+
+        async def receive(self):
+            if self.orders:
+                return self.orders.pop(0)
+            await self.done.wait()
+            return {"type": "websocket.disconnect"}
+
+        async def send_json(self, event):
+            self.sent.append(event)
+            if event["type"] in ("stopped", "error"):
+                self.done.set()
+
+    class Service:
+        ready, training = True, False
+
+        class accurate:
+            @staticmethod
+            def transcribe(audio, live_text, language):
+                return f"{language}:{live_text}", [], "base"
+
+        def touch(self):
+            pass
+
+    monkeypatch.setenv("ADMIN_KEY_SHA256", keys.fingerprint("chef"))
+    monkeypatch.setattr(stream, "Vad", Loud)
+    monkeypatch.setattr(stream, "LiveSentence", Live)
+    sound = np.concatenate([np.full(16000, 16000), np.zeros(16000)]).astype("<i2").tobytes()
+
+    def record(**start):
+        orders = [{"type": "websocket.receive", "text": json.dumps({"type": "start", **start})}]
+        orders += [{"type": "websocket.receive", "bytes": sound[i:i + 2560]} for i in range(0, len(sound), 2560)]
+        orders += [{"type": "websocket.receive", "text": json.dumps({"type": "stop"})}]
+        socket = Socket(orders)
+        asyncio.run(stream.Stream(socket, Service()).run())
+        return socket.sent
+
+    sent = record(language="fa")
+    assert not started and sent[0]["languages"] == ["de", "fa"]
+    assert [e["type"] for e in sent] == ["ready", "live", "final", "stopped"]
+    assert (sent[2]["text"], sent[2]["language"], sent[2]["live_text"]) == ("fa:", "fa", "")
+    assert dataset.pending.get(sent[2]["id"])["language"] == "fa"
+    sent = record()  # An older page names no language.
+    assert len(started) == 1 and next(e for e in sent if e["type"] == "final")["text"] == "de:vorläufig"
+    assert record(language="xx")[1]["code"] == "unknown_language"
 
 
 class Loud:
@@ -178,6 +297,9 @@ class FakeRunPod(podctl.Control):
             self.world.append(pod("new", "RUNNING"))
             return self.world[-1]
         found = next(p for p in self.world if p["id"] == path.split("/")[2])
+        if method == "PATCH":
+            found.update(body)
+            return found
         if body and body["action"] == "start":
             if self.start_fails:
                 raise podctl.ApiProblem(400, "not enough free GPUs on the host")
@@ -202,6 +324,20 @@ def test_start_takes_the_stopped_pod_and_sets_the_brake():
     assert body["action"] == "start" and body["stopAt"].endswith("Z")
 
 
+def test_a_stopped_pod_gets_todays_settings_before_it_starts():
+    control = FakeRunPod([{**pod("old", "EXITED"), "env": {"ADMIN_KEY_SHA256": "older", "OWN": "1"}}])
+    control.env["SITE_ORIGIN"] = "https://site.example"
+    control.start(step=0)
+    env = control.world[0]["env"]
+    assert env["OWN"] == "1" and env["ADMIN_KEY_SHA256"] == keys.fingerprint("geheim")
+    assert env["ALLOWED_ORIGINS"].endswith(",https://site.example")
+    assert [c[0] for c in control.calls if c[0] in ("PATCH", "POST")] == ["PATCH", "POST"]
+    control.stop()
+    control.calls.clear()
+    control.start(step=0)
+    assert "PATCH" not in [c[0] for c in control.calls]
+
+
 def test_start_makes_a_new_pod_when_the_gpu_is_taken():
     control = FakeRunPod([pod("old", "EXITED")], free=[B], start_fails=True)
     assert "new" in control.start(step=0)
@@ -211,10 +347,10 @@ def test_start_makes_a_new_pod_when_the_gpu_is_taken():
     assert all(c[0] != "DELETE" for c in control.calls)
 
 
-def test_a_stopped_pod_of_an_old_image_is_left_alone():
+def test_a_stopped_pod_gets_the_new_image():
     control = FakeRunPod([pod("old", "EXITED", image="older")], free=[A])
-    assert "new" in control.start(step=0)
-    assert control.world[0]["status"] == "EXITED"
+    assert "old" in control.start(step=0)
+    assert control.world[0]["image"] == "i" and len(control.world) == 1
 
 
 def test_start_never_makes_a_second_pod():

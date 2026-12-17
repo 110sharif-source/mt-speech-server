@@ -10,11 +10,17 @@ from rapidfuzz import fuzz, process
 
 from . import store
 
-TERMS, REPLACEMENTS = store.CONFIG / "glossary.json", store.CONFIG / "replacements.json"
 HOTWORD_TOKENS = 160
 PROMPT_TOKENS = 50  # For settings.initial_prompt. Together they leave over 200 tokens for the sentence itself.
 SIMILAR = 72  # Percent, for a term to count as heard.
 MAX_TERMS = 5000
+
+
+def _file(name, language):
+    """Every language has its own files; German's are without a suffix, as from before there were two."""
+    if language not in store.LANGUAGES:
+        raise ValueError("unknown language")
+    return store.CONFIG / (f"{name}.json" if language == "de" else f"{name}-{language}.json")
 
 
 def _clean(text, limit=120):
@@ -26,11 +32,11 @@ def _clean(text, limit=120):
     return text
 
 
-def terms():
-    return store.read_json(TERMS, [])
+def terms(language="de"):
+    return store.read_json(_file("glossary", language), [])
 
 
-def add(entries):
+def add(entries, language="de"):
     """Entries are strings or {"term", "priority"}. A known term is updated, not doubled."""
     if not isinstance(entries, list) or not entries:
         raise ValueError("a list of terms is expected")
@@ -41,23 +47,23 @@ def add(entries):
             raise ValueError("a term is a text or an object")
         cleaned.append({"term": _clean(entry.get("term")), "priority": bool(entry.get("priority"))})
     with store.LOCK:
-        rows = {row["term"].casefold(): row for row in terms()}
+        rows = {row["term"].casefold(): row for row in terms(language)}
         for row in cleaned:
             old = rows.pop(row["term"].casefold(), None)
             rows[row["term"].casefold()] = {**row, "added": old["added"] if old else store.now()}
         if len(rows) > MAX_TERMS:
             raise ValueError(f"at most {MAX_TERMS} terms")
-        store.write_json(TERMS, list(rows.values()))
+        store.write_json(_file("glossary", language), list(rows.values()))
         return list(rows.values())
 
 
-def remove(term):
+def remove(term, language="de"):
     with store.LOCK:
-        rows = terms()
+        rows = terms(language)
         kept = [row for row in rows if row["term"].casefold() != term.strip().casefold()]
         if len(kept) == len(rows):
             return False
-        store.write_json(TERMS, kept)
+        store.write_json(_file("glossary", language), kept)
     return True
 
 
@@ -80,8 +86,8 @@ def heard(term, runs):
     return best
 
 
-def select(live_text, count_tokens, budget=HOTWORD_TOKENS):
-    rows = terms()
+def select(live_text, count_tokens, budget=HOTWORD_TOKENS, language="de"):
+    rows = terms(language)
     runs = runs_of(live_text)
     scored = []
     for position, row in enumerate(rows):
@@ -100,31 +106,31 @@ def select(live_text, count_tokens, budget=HOTWORD_TOKENS):
     return chosen
 
 
-def replacements():
-    return store.read_json(REPLACEMENTS, [])
+def replacements(language="de"):
+    return store.read_json(_file("replacements", language), [])
 
 
-def set_replacement(source, target):
+def set_replacement(source, target, language="de"):
     row = {"from": _clean(source), "to": _clean(target)}
     with store.LOCK:
-        rows = [r for r in replacements() if r["from"].casefold() != row["from"].casefold()] + [row]
-        store.write_json(REPLACEMENTS, rows)
+        rows = [r for r in replacements(language) if r["from"].casefold() != row["from"].casefold()] + [row]
+        store.write_json(_file("replacements", language), rows)
     return rows
 
 
-def remove_replacement(source):
+def remove_replacement(source, language="de"):
     with store.LOCK:
-        rows = replacements()
+        rows = replacements(language)
         kept = [r for r in rows if r["from"].casefold() != source.strip().casefold()]
         if len(kept) == len(rows):
             return False
-        store.write_json(REPLACEMENTS, kept)
+        store.write_json(_file("replacements", language), kept)
     return True
 
 
-def apply_replacements(text):
+def apply_replacements(text, language="de"):
     """Whole words only, longest first, in one pass: what was put in is not replaced again."""
-    table = {row["from"].casefold(): row["to"] for row in replacements()}
+    table = {row["from"].casefold(): row["to"] for row in replacements(language)}
     if not table:
         return text
     pattern = "|".join(re.escape(key) for key in sorted(table, key=len, reverse=True))

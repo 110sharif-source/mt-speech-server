@@ -38,7 +38,7 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     half = torch.bfloat16 if device == "cuda" else torch.float32
 
-    rows, _ = dataset.training_sets(dataset.rows())
+    rows, _ = dataset.training_sets(dataset.rows(), args.language)
     tokenizer = WhisperTokenizerFast.from_pretrained(args.base, language=args.language, task="transcribe")
     extractor = WhisperFeatureExtractor.from_pretrained(args.base)
     # Full precision weights with autocast: LoRA's small steps would be lost in half precision.

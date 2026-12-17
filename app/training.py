@@ -45,7 +45,7 @@ class Training:
                 raise Refused("a training is already running")
             if not self.service.ready:
                 raise Refused("the models are not loaded yet")
-            train, test = dataset.training_sets(dataset.rows())
+            train, test = dataset.training_sets(dataset.rows(), store.settings()["language"])
             if len(train) < MIN_TRAIN or len(test) < MIN_TEST:
                 raise Refused(f"not enough data: {len(train)} of {MIN_TRAIN} training and {len(test)} of {MIN_TEST} "
                               "test sentences")

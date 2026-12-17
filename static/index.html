@@ -1,11 +1,12 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="de" data-control="/control/">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Sprache zu Text – Testseite</title>
 <style>
+@font-face { font-family: Vazir; src: url("Vazir.woff2") format("woff2"); font-display: swap; }
 :root { color-scheme: light dark; --bg: #f4f6f8; --card: #fff; --text: #1c2733; --dim: #5b6b80; --line: #d5dce4;
   --main: #1d5fa8; --on: #fff; --red: #c0282d; --green: #1c7c4a; }
 @media (prefers-color-scheme: dark) { :root { --bg: #12181f; --card: #1b242e; --text: #e6ebf0; --dim: #93a1b1;
@@ -47,6 +48,13 @@ details > form, details > p { margin-top: 10px; }
 .chip { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px;
   padding-left: 10px; overflow-wrap: anywhere; }
 .chip button { border: 0; min-height: 36px; min-width: 36px; padding: 0; background: none; color: var(--dim); }
+[lang=fa] { font-family: Vazir, Tahoma, sans-serif; }
+.languages { border: 0; margin: 0 0 12px; padding: 0; display: flex; gap: 8px; }
+.languages label { flex: 1; min-height: 44px; display: flex; gap: 8px; align-items: center; justify-content: center;
+  border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.languages label:has(:checked) { border-color: var(--main); box-shadow: inset 0 0 0 1px var(--main); font-weight: 600; }
+.languages label:has(:disabled) { opacity: .5; cursor: not-allowed; }
+#languageNote:not(:empty) { margin: -4px 0 12px; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -73,6 +81,12 @@ details > form, details > p { margin-top: 10px; }
   </section>
 
   <section>
+    <fieldset class="languages">
+      <legend class="dim">Gesprochene Sprache</legend>
+      <label><input type="radio" name="language" value="de" checked> Deutsch</label>
+      <label lang="fa" dir="rtl"><input type="radio" name="language" value="fa"> فارسی</label>
+    </fieldset>
+    <div id="languageNote" class="dim" role="status"></div>
     <button id="hold" class="main" type="button" disabled>Gedrückt halten und sprechen</button>
     <div id="note" class="bad" role="alert"></div>
   </section>
@@ -83,7 +97,7 @@ details > form, details > p { margin-top: 10px; }
   </section>
 
   <details open>
-    <summary>Wörterbuch</summary>
+    <summary>Wörterbuch <span class="which"></span></summary>
     <form id="termForm" class="row">
       <input id="term" type="text" maxlength="120" placeholder="Neuer Fachbegriff" aria-label="Neuer Fachbegriff">
       <label><input id="priority" type="checkbox"> bevorzugt</label>
@@ -93,7 +107,7 @@ details > form, details > p { margin-top: 10px; }
   </details>
 
   <details>
-    <summary>Ersetzungen</summary>
+    <summary>Ersetzungen <span class="which"></span></summary>
     <p class="dim">Wird im genauen Text immer ersetzt, nur ganze Wörter.</p>
     <form id="swapForm" class="row">
       <input id="swapFrom" type="text" maxlength="120" placeholder="Erkannt als" aria-label="Erkannt als">
@@ -109,11 +123,12 @@ const $ = (id) => document.getElementById(id);
 const ERRORS = {
   unauthorized: "Der API-Schlüssel ist falsch.", not_ready: "Die Modelle sind noch nicht geladen.",
   training: "Gerade läuft ein Training; danach geht es weiter.", invalid_audio: "Der Ton kam fehlerhaft an.",
+  unknown_language: "Diese Sprache kennt der Server nicht.",
   "this sentence is no longer kept": "Der Ton dieses Satzes ist nicht mehr vorhanden.",
 };
 // On the pod's own page the API is this address; in the local panel the panel names it.
 const state = { base: location.origin, key: "", panel: false, socket: null, ready: false, recording: false,
-  retry: 0, audio: null, release: 0, ending: null, ended: null, take: 0 };
+  retry: 0, language: "de", known: ["de"], audio: null, release: 0, ending: null, ended: null, take: 0 };
 
 function note(text) { $("note").textContent = text || ""; }
 function make(tag, attributes = {}, text = "") {
@@ -135,7 +150,7 @@ function setLink(text, ready) {
   state.ready = ready;
   $("link").textContent = text;
   $("link").className = ready ? "good" : "dim";
-  if (!state.recording) $("hold").disabled = !ready;
+  showLanguage();
 }
 function disconnect(text) {
   clearTimeout(state.retry);
@@ -155,7 +170,9 @@ function connect() {
   socket.onmessage = (message) => {
     const event = JSON.parse(message.data);
     if (event.type === "ready") {
+      state.known = event.languages || ["de"]; // A server from before the choice names none.
       setLink("Verbunden als " + event.user + ".", true);
+      showLanguage();
       loadGlossary();
     } else if (event.type === "live") showLive(event);
     else if (event.type === "final") showFinal(event);
@@ -186,6 +203,35 @@ $("accessForm").onsubmit = (event) => {
   connect();
 };
 
+// ---------- Language ----------
+const radios = document.querySelectorAll("[name=language]");
+function showLanguage() {
+  const usable = state.known.includes(state.language);
+  radios.forEach((radio) => {
+    radio.checked = radio.value === state.language;
+    radio.disabled = state.recording || (state.ready && !state.known.includes(radio.value));
+  });
+  $("languageNote").textContent = state.ready && !usable
+    ? "Der laufende Server kennt diese Sprache noch nicht; er muss mit der neuen Version starten."
+    : state.language === "fa" ? "Ohne vorläufigen Text: Der genaue Text kommt nach jedem Satz." : "";
+  $("hold").disabled = !state.recording && !(state.ready && usable);
+  document.querySelectorAll(".which").forEach((node) => {
+    node.textContent = state.language === "fa" ? "(Persisch)" : "(Deutsch)";
+  });
+  ["term", "swapFrom", "swapTo", "terms", "swaps"].forEach((id) => write($(id), state.language));
+}
+// Text of this language in this element: its direction, and for Persian its font.
+function write(node, language) {
+  node.lang = language;
+  node.dir = language === "fa" ? "rtl" : "ltr";
+}
+radios.forEach((radio) => { radio.onchange = () => {
+  state.language = radio.value;
+  localStorage.setItem("speech-language", state.language);
+  showLanguage();
+  if (state.ready) loadGlossary();
+}; });
+
 // ---------- Sentences ----------
 function known(id) { return document.querySelector(`.sentence[data-id="${CSS.escape(id)}"]`); }
 function sentence(id) {
@@ -207,13 +253,14 @@ function removeSentence(id) {
 }
 function showLive(event) {
   const node = sentence(event.id);
-  if (node.dataset.open) node.querySelector(".live").textContent = event.text;
+  if (node.dataset.open) node.querySelector(".live").textContent = event.text || "Satz wird aufgenommen …";
 }
 function showFinal(event) {
   const node = sentence(event.id);
   delete node.dataset.open;
   const text = make("textarea", { value: event.text, rows: Math.max(1, Math.ceil(event.text.length / 75)) });
   text.setAttribute("aria-label", "Genauer Text");
+  write(text, event.language || "de");
   const save = make("button", { type: "button" }, "Korrektur speichern");
   const info = make("span", { className: "dim" }, `${event.seconds.toFixed(1)} s Ton`
     + ` · genauer Text nach ${(event.took_ms / 1000).toFixed(1)} s`);
@@ -231,7 +278,8 @@ function showFinal(event) {
   };
   const row = make("div", { className: "row" });
   row.append(save, info);
-  node.replaceChildren(text, make("p", { className: "dim" }, "Vorläufig: " + (event.live_text || "–")), row);
+  node.replaceChildren(text, row);
+  if (event.live_text) row.before(make("p", { className: "dim" }, "Vorläufig: " + event.live_text));
 }
 
 // ---------- Recording ----------
@@ -252,7 +300,7 @@ async function openAudio() {
     context = new AudioContext();
     source = context.createMediaStreamSource(media);
   }
-  await context.audioWorklet.addModule("/recorder-worklet.js");
+  await context.audioWorklet.addModule("recorder-worklet.js");
   const recorder = new AudioWorkletNode(context, "recorder", { numberOfOutputs: 0 });
   state.audio = { media, context, source, recorder, running: false };
   return state.audio;
@@ -264,10 +312,11 @@ function closeAudio() {
   state.audio = null;
 }
 async function startRecording() {
-  if (state.recording || !state.ready) return;
+  if (state.recording || !state.ready || !state.known.includes(state.language)) return;
   const take = state.take += 1;
   state.recording = true;
   note("");
+  showLanguage();
   $("hold").classList.add("on");
   $("hold").textContent = "Mikrofon wird geöffnet …";
   try {
@@ -286,7 +335,7 @@ async function startRecording() {
         state.ended();
       } else if (open()) socket.send(message.data);
     };
-    socket.send(JSON.stringify({ type: "start" }));
+    socket.send(JSON.stringify({ type: "start", language: state.language }));
     audio.source.connect(audio.recorder);
     audio.running = true;
     $("hold").textContent = "Aufnahme läuft – loslassen zum Beenden";
@@ -300,7 +349,7 @@ function stopRecording() {
   state.recording = false;
   $("hold").classList.remove("on");
   $("hold").textContent = "Gedrückt halten und sprechen";
-  $("hold").disabled = !state.ready;
+  showLanguage();
   if (state.audio?.running) {
     state.audio.running = false;
     state.ending = new Promise((resolve) => { state.ended = resolve; });
@@ -344,13 +393,16 @@ async function attempt(action) {
     await loadGlossary();
   } catch (error) { note(error.message); }
 }
+const within = () => "language=" + state.language; // Every language has a glossary of its own.
 async function loadGlossary() {
+  const language = state.language;
   try {
-    const { terms, replacements } = await api("GET", "/v1/glossary");
+    const { terms, replacements } = await api("GET", "/v1/glossary?" + within());
+    if (language !== state.language) return; // Switched while this was on its way.
     chips($("terms"), terms.reverse(), (row) => row.term + (row.priority ? " ★" : ""),
-      (row) => api("DELETE", "/v1/glossary?term=" + encodeURIComponent(row.term)));
+      (row) => api("DELETE", `/v1/glossary?${within()}&term=` + encodeURIComponent(row.term)));
     chips($("swaps"), replacements.reverse(), (row) => row.from + " → " + row.to,
-      (row) => api("DELETE", "/v1/replacements?source=" + encodeURIComponent(row.from)));
+      (row) => api("DELETE", `/v1/replacements?${within()}&source=` + encodeURIComponent(row.from)));
   } catch (error) { note(error.message); }
 }
 $("termForm").onsubmit = (event) => {
@@ -358,7 +410,7 @@ $("termForm").onsubmit = (event) => {
   const term = $("term").value.trim();
   if (!term) return;
   attempt(async () => {
-    await api("POST", "/v1/glossary", { terms: [{ term, priority: $("priority").checked }] });
+    await api("POST", "/v1/glossary?" + within(), { terms: [{ term, priority: $("priority").checked }] });
     $("term").value = "";
   });
 };
@@ -367,19 +419,22 @@ $("swapForm").onsubmit = (event) => {
   const from = $("swapFrom").value.trim(), to = $("swapTo").value.trim();
   if (!from || !to) return;
   attempt(async () => {
-    await api("POST", "/v1/replacements", { from, to });
+    await api("POST", "/v1/replacements?" + within(), { from, to });
     $("swapFrom").value = $("swapTo").value = "";
   });
 };
 
-// ---------- Power (only in the local panel) ----------
+// ---------- Power (in the local panel and on the website, which names its own data-control) ----------
+const CONTROL = document.documentElement.dataset.control;
+let said = ""; // What the last order answered; the status asked for afterwards does not repeat it.
 const STATES = { off: "Ausgeschaltet", starting: "Wird eingeschaltet …", ready: "Eingeschaltet und bereit",
   training: "Eingeschaltet, Training läuft", error: "Eingeschaltet, aber ein Modell lädt nicht",
   unknown: "Status nicht lesbar" };
 const MODELS = { waiting: "wartet", downloading: "wird heruntergeladen", loading: "wird geladen", ready: "bereit",
   paused: "pausiert", error: "Fehler" };
 async function panel(method, path) {
-  const answer = await fetch("/control/" + path, { method, headers: { "X-Panel": "1" } });
+  const answer = await fetch(CONTROL + path, { method, headers: { "X-Panel": "1",
+    "X-CSRFToken": document.cookie.match(/csrftoken=([^;]+)/)?.[1] || "" } });
   return answer.ok ? answer.json() : null;
 }
 function showPower(info) {
@@ -388,7 +443,7 @@ function showPower(info) {
   $("powerOn").disabled = !!info.busy || info.state !== "off";
   $("powerOff").disabled = info.state === "off" || info.state === "unknown";
   const parts = [];
-  if (info.message) parts.push(info.message);
+  if (info.message || said) parts.push(info.message || said);
   if (info.health) {
     parts.push("Live-Modell " + MODELS[info.health.models.live],
       "genaues Modell " + MODELS[info.health.models.accurate]);
@@ -419,14 +474,18 @@ async function poll() {
 }
 async function order(button, path) {
   button.disabled = true;
-  showPower(await panel("POST", path).catch(() => null) || { state: "unknown" });
+  const info = await panel("POST", path).catch(() => null) || { state: "unknown" };
+  said = info.message || "";
+  showPower(info);
 }
 $("powerOn").onclick = () => order($("powerOn"), "start");
 $("powerOff").onclick = () => order($("powerOff"), "stop");
 
+if (localStorage.getItem("speech-language") === "fa") state.language = "fa";
+showLanguage();
 (async () => {
-  const local = ["127.0.0.1", "localhost"].includes(location.hostname);
-  const info = local ? await panel("GET", "status").catch(() => null) : null;
+  const controlled = CONTROL !== "/control/" || ["127.0.0.1", "localhost"].includes(location.hostname);
+  const info = controlled ? await panel("GET", "status").catch(() => null) : null;
   if (info) {
     state.panel = true;
     state.base = "";

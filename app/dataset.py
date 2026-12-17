@@ -54,6 +54,10 @@ def _write(all_rows):
     store.write_text(store.METADATA, "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in all_rows))
 
 
+def language_of(row):
+    return row.get("language", "de")  # Rows from before there were two languages have none.
+
+
 def choose_set(existing, text):
     for row in existing:
         if normal(row["corrected_text"]) == normal(text):
@@ -85,7 +89,8 @@ def save_correction(key, text, user, admin=False):
         row = {"id": key, "audio": f"audio/{key}.wav", "seconds": round(len(waiting["audio"]) / RATE, 2),
                "model_text": waiting["text"], "live_text": waiting["live_text"], "corrected_text": text,
                "user": waiting["user"], "model": waiting["model"], "date": store.now(),
-               "set": choose_set(existing, text)}
+               "language": waiting["language"],
+               "set": choose_set([r for r in existing if language_of(r) == waiting["language"]], text)}
         write_wav(store.AUDIO / f"{key}.wav", waiting["audio"])
         _write([*existing, row])
         return row
@@ -102,7 +107,9 @@ def delete(key):
     return True
 
 
-def training_sets(all_rows):
+def training_sets(all_rows, language):
+    """(train, test) of one language: the others' sentences would only blur it."""
+    all_rows = [row for row in all_rows if language_of(row) == language]
     tests = [row for row in all_rows if row["set"] == "test"]
     examined = {normal(row["corrected_text"]) for row in tests}
     return [r for r in all_rows if r["set"] == "train" and normal(r["corrected_text"]) not in examined], tests

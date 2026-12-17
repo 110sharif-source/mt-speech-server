@@ -2,7 +2,8 @@
 
 /workspace/models/   base/ (downloaded once), whisper/<version>/ (fine-tuned, each with eval.json), training/<job>/
 /workspace/data/     audio/<id>.wav (16 kHz mono) and metadata.jsonl
-/workspace/config/   glossary.json, replacements.json, api_keys.json, active_model.json, settings.json
+/workspace/config/   glossary.json, replacements.json (for Persian glossary-fa.json, replacements-fa.json),
+                     api_keys.json, active_model.json, settings.json
 /workspace/hf/       the Hugging Face cache
 """
 import json
@@ -17,10 +18,14 @@ VERSIONS, BASE, JOBS, AUDIO = MODELS / "whisper", MODELS / "base", MODELS / "tra
 METADATA = DATA / "metadata.jsonl"
 LOCK = threading.RLock()
 
+# What can be spoken. The live model knows no Persian, so nothing is sent to it then and only the accurate text comes.
+LANGUAGES = {"de": {"live": True}, "fa": {"live": False}}
+
 DEFAULT_SETTINGS = {
-    "language": "de",
+    "language": "de",  # For a recording that names none, and the language the training is for.
     "idle_minutes": 30,
     "initial_prompt": "Ärztlicher Befund in deutscher medizinischer Fachsprache.",
+    "initial_prompt_fa": "این متن یک گزارش پزشکی به زبان فارسی است.",
     "pause_ms": 700,
 }
 
@@ -61,9 +66,10 @@ def settings():
 
 def update_settings(changes):
     checks = {
-        "language": lambda v: isinstance(v, str) and len(v) == 2 and v.isalpha(),
+        "language": lambda v: isinstance(v, str) and v in LANGUAGES,
         "idle_minutes": lambda v: type(v) is int and 2 <= v <= 1440,
         "initial_prompt": lambda v: isinstance(v, str) and len(v) <= 500,
+        "initial_prompt_fa": lambda v: isinstance(v, str) and len(v) <= 500,
         "pause_ms": lambda v: type(v) is int and 300 <= v <= 3000,
     }
     for name, value in changes.items():

@@ -42,21 +42,33 @@ def versions():
     return found
 
 
+PERSIAN = str.maketrans("يىك", "ییک")  # Whisper now and then writes the Arabic forms of these letters.
+
+
 def decode(model, audio, live_text, settings):
-    """One sentence. Also used by evaluate.py, so that a model is examined just as it is used."""
+    """One sentence, in settings["language"]. Also used by evaluate.py, so that a model is examined just as it is
+    used."""
+    language = settings["language"]
+
     def count(text):
         return len(model.hf_tokenizer.encode(text, add_special_tokens=False).ids)
 
-    hotwords = glossary.select(live_text, count)
-    opening = settings["initial_prompt"].strip()
+    def listen(hotwords):
+        segments, _ = model.transcribe(
+            audio, language=language, task="transcribe", beam_size=5, without_timestamps=True,
+            condition_on_previous_text=False, vad_filter=False, initial_prompt=opening or None,
+            hotwords=", ".join(hotwords) or None)
+        text = " ".join(" ".join(segment.text for segment in segments).split())
+        return text.translate(PERSIAN) if language == "fa" else text
+
+    opening = settings["initial_prompt" if language == "de" else f"initial_prompt_{language}"].strip()
     while opening and count(" " + opening) > glossary.PROMPT_TOKENS:
         opening = opening.rpartition(" ")[0]
-    segments, _ = model.transcribe(
-        audio, language=settings["language"], task="transcribe", beam_size=5, without_timestamps=True,
-        condition_on_previous_text=False, vad_filter=False, initial_prompt=opening or None,
-        hotwords=", ".join(hotwords) or None)
-    text = " ".join(" ".join(segment.text for segment in segments).split())
-    return glossary.apply_replacements(text), hotwords
+    hotwords = glossary.select(live_text, count, language=language)
+    if not live_text and len(hotwords) < len(glossary.terms(language)):
+        # Not all terms fit and no live text says which ones were heard: a first hearing without any says it.
+        hotwords = glossary.select(listen([]), count, language=language)
+    return glossary.apply_replacements(listen(hotwords), language), hotwords
 
 
 def load(folder):
@@ -86,9 +98,10 @@ class Accurate:
                 self.model.model.unload_model()  # Gives the GPU memory back now, not some time later.
             self.model = None
 
-    def transcribe(self, audio, live_text):
+    def transcribe(self, audio, live_text, language):
         with self.lock:
             if self.model is None:
                 raise RuntimeError("accurate model not loaded")
-            text, hotwords = decode(self.model, audio, live_text, store.settings())
+            text, hotwords = decode(self.model, audio, live_text,
+                                    {**store.settings(), "language": language})
             return text, hotwords, self.version

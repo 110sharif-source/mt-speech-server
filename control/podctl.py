@@ -8,7 +8,7 @@
     python control/podctl.py train | train-status | train-cancel
 
 There is never more than one pod on: start uses a running one, then the stopped ones, newest first, and only when no
-stopped one of the same image gets its GPU back it makes a new one from the same image and the same network volume.
+stopped one gets its GPU back it makes a new one from the same image and the same network volume.
 """
 import hashlib
 import http.server
@@ -59,6 +59,8 @@ STOP_SECRET=
 # Smallest GPU memory in GB; podctl.py holds the list of the GPUs and their order.
 MIN_GPU_GB=32
 MIN_CUDA=13.0
+# The website whose page may talk to the pod besides this computer's panel, e.g. https://example.org
+SITE_ORIGIN=
 # Emergency brake: RunPod itself stops the pod after so many hours, whatever happens.
 MAX_HOURS=8
 POD_NAME=mt-speech
@@ -160,11 +162,10 @@ class Control:
             if pod["status"] in ON:
                 return pod
         for pod in pods:
-            if pod.get("image") not in (None, self.env["IMAGE"]):
-                continue  # Made from an older image: it would start the old program.
             if (pod.get("gpu") or {}).get("id") not in self.gpus():
                 continue  # Its GPU has too little memory.
             try:
+                self.refresh(pod)
                 self.say(f"Pod {pod['id']} wird gestartet.")
                 return self.call("POST", f"/pods/{pod['id']}/action", {"action": "start", "stopAt": self.brake()})
             except ApiProblem as problem:
@@ -172,6 +173,27 @@ class Control:
                     raise  # Key or balance: a new pod would not help.
                 self.say(f"Pod {pod['id']} startet nicht: {problem}")
         return self.create()
+
+    def pod_env(self):
+        """What the pod is told. Of the admin key only its fingerprint."""
+        origins = [f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}", self.env.get("SITE_ORIGIN", "")]
+        values = {"ADMIN_KEY_SHA256": hashlib.sha256(self.env["ADMIN_KEY"].encode()).hexdigest(),
+                  "ALLOWED_ORIGINS": ",".join(o for o in origins if o)}
+        if self.env.get("STOP_SECRET"):
+            values["STOP_API_KEY"] = "{{ RUNPOD_SECRET_%s }}" % self.env["STOP_SECRET"]
+        return values
+
+    def refresh(self, pod):
+        """Gives a stopped pod today's image and settings. Its computer keeps the large parts of the image that did
+        not change, so that is much quicker than a new pod."""
+        now, changes = self.call("GET", f"/pods/{pod['id']}"), {}
+        had = now.get("env") or {}
+        if any(had.get(name) != value for name, value in self.pod_env().items()):
+            changes["env"] = {**had, **self.pod_env()}
+        if now.get("image") != self.env["IMAGE"]:
+            changes["image"] = self.env["IMAGE"]
+        if changes:
+            self.call("PATCH", f"/pods/{pod['id']}", changes)
 
     def volume(self):
         """(ID, data center) of the network volume; .env may hold its ID or its name."""
@@ -198,9 +220,7 @@ class Control:
                 "gpu": {"id": gpu, "count": 1, "minCudaVersion": env.get("MIN_CUDA") or "13.0"},
                 "disk": 30, "ports": ["8000/http"], "stopAt": self.brake(),
                 "mounts": {"network": [{"volumeId": volume, "path": "/workspace"}]},
-                "env": {"ADMIN_KEY_SHA256": hashlib.sha256(env["ADMIN_KEY"].encode()).hexdigest()}}
-            if env.get("STOP_SECRET"):
-                body["env"]["STOP_API_KEY"] = "{{ RUNPOD_SECRET_%s }}" % env["STOP_SECRET"]
+                "env": self.pod_env()}
             if env.get("REGISTRY_ID"):
                 body["registry"] = env["REGISTRY_ID"]
             try:
@@ -288,7 +308,8 @@ class Control:
 class Panel(http.server.BaseHTTPRequestHandler):
     control = None
     FILES = {"/": ("index.html", "text/html; charset=utf-8"),
-             "/recorder-worklet.js": ("recorder-worklet.js", "text/javascript")}
+             "/recorder-worklet.js": ("recorder-worklet.js", "text/javascript"),
+             "/Vazir.woff2": ("Vazir.woff2", "font/woff2")}
 
     def log_message(self, *_):
         pass
