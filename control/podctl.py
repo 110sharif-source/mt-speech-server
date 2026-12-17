@@ -31,7 +31,7 @@ TEMPLATE = """# Private. Never send this file to anyone and never put it into a 
 
 # RunPod > Settings > API Keys
 RUNPOD_API_KEY=
-# RunPod > Storage: the ID of the network volume, and its data center, e.g. EU-RO-1
+# RunPod > Storage: the ID (or the name) of the network volume, and its data center, e.g. EU-RO-1
 NETWORK_VOLUME_ID=
 DATA_CENTER=
 # The image built by GitHub Actions: the line "IMAGE=..." in the summary of the run
@@ -148,16 +148,32 @@ class Control:
                 self.say(f"Pod {pod['id']} startet nicht: {problem}")
         return self.create()
 
+    def volume(self):
+        """(ID, data center) of the network volume; .env may hold its ID or its name."""
+        wanted = self.env["NETWORK_VOLUME_ID"]
+        try:
+            volumes = self.call("GET", "/network-volumes").get("networkVolumes", [])
+        except ApiProblem as problem:
+            if problem.status != 403:
+                raise
+            return wanted, self.env["DATA_CENTER"]  # The key may not read volumes: take .env at its word.
+        found = [v for v in volumes if wanted in (v["id"], v["name"])]
+        if len(found) != 1:
+            known = ", ".join(f"{v['id']} ({v['name']}, {v['dataCenter']})" for v in volumes) or "keins"
+            raise Problem(f"NETWORK_VOLUME_ID in control/.env passt zu keinem Volume. Vorhanden: {known}")
+        return found[0]["id"], found[0]["dataCenter"]
+
     def create(self):
         env = self.env
+        volume, center = self.volume()
         gpus = [g.strip() for g in (env.get("GPUS") or "NVIDIA GeForce RTX 4090").split(",") if g.strip()]
         problem = None
         for gpu in gpus:
             body = {
-                "name": self.name, "image": env["IMAGE"], "cloud": "SECURE", "dataCenterIds": [env["DATA_CENTER"]],
+                "name": self.name, "image": env["IMAGE"], "cloud": "SECURE", "dataCenterIds": [center],
                 "gpu": {"id": gpu, "count": 1, "minCudaVersion": env.get("MIN_CUDA") or "13.0"},
                 "disk": 30, "ports": ["8000/http"], "stopAt": self.brake(),
-                "mounts": {"network": [{"volumeId": env["NETWORK_VOLUME_ID"], "path": "/workspace"}]},
+                "mounts": {"network": [{"volumeId": volume, "path": "/workspace"}]},
                 "env": {"ADMIN_KEY_SHA256": hashlib.sha256(env["ADMIN_KEY"].encode()).hexdigest()}}
             if env.get("STOP_SECRET"):
                 body["env"]["STOP_API_KEY"] = "{{ RUNPOD_SECRET_%s }}" % env["STOP_SECRET"]

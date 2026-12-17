@@ -167,6 +167,8 @@ class FakeRunPod(podctl.Control):
         self.calls.append((method, path, body))
         if (method, path) == ("GET", "/pods"):
             return {"pods": self.world}
+        if (method, path) == ("GET", "/network-volumes"):
+            return {"networkVolumes": [{"id": "v", "name": "my_volume", "dataCenter": "EU-RO-1"}]}
         if (method, path) == ("POST", "/pods"):
             if body["gpu"]["id"] not in self.free:
                 raise podctl.ApiProblem(400, "no capacity")
@@ -216,6 +218,16 @@ def test_start_never_makes_a_second_pod():
     control = FakeRunPod([pod("on", "RUNNING")], free=["A"])
     control.start(step=0)
     assert all(method == "GET" for method, *_ in control.calls)
+
+
+def test_the_volume_may_be_given_by_name():
+    control = FakeRunPod(free=["A"])
+    control.env["NETWORK_VOLUME_ID"] = "my_volume"
+    control.create()
+    assert control.calls[-1][2]["mounts"]["network"][0]["volumeId"] == "v"
+    control.env["NETWORK_VOLUME_ID"] = "other"
+    with pytest.raises(podctl.Problem, match="my_volume"):
+        control.create()
 
 
 def test_no_gpu_is_said():
